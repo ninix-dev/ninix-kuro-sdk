@@ -1,0 +1,11 @@
+[package]
+name = "ninix-kuro-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "库洛游戏的 Rust 工具库，提供鸣潮本机安装、进程与截图目录识别"
+license = "GPL-3.0-only"
+readme = "README.md"
+include = ["src/**/*.rs", "LICENSE*", "NOTICE", "README.md", "Cargo.toml", "Cargo.lock"]
+
+[workspace]
