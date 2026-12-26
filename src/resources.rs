@@ -3,7 +3,7 @@ use crate::{catalog::Game, install::CLIENT, launcher::Server};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 pub const VERSION_FILE: &str = "launcherDownloadConfig.json";
 pub const TIERS: [&str; 3] = ["HD", "SD", "UHD"];
@@ -42,6 +42,16 @@ pub struct Pack {
     pub index_file_md5: String,
     pub base_url: String,
     pub size: u64,
+    #[serde(default)]
+    patch_config: Vec<Patch>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Patch {
+    version: String,
+    index_file: String,
+    index_file_md5: String,
 }
 
 #[derive(Debug)]
@@ -49,6 +59,7 @@ pub struct Release {
     pub cdns: Vec<String>,
     pub version: String,
     pub packs: Vec<Pack>,
+    prefix: String,
 }
 
 fn hash(s: &str) -> bool {
@@ -124,6 +135,7 @@ pub fn release(server: Server, data: &[u8], tiers: &[&str]) -> Result<Release> {
         cdns,
         version,
         packs,
+        prefix,
     })
 }
 
@@ -142,12 +154,85 @@ pub struct File {
 
 /// 各画质档位共用一份公共包。忽略完全相同的重复项，拒绝冲突项。
 impl Release {
+    /// 仅返回官方要求清理、有原文件摘要且已不在目标清单中的游戏资源。
+    /// 调用方必须在删除前比对本机大小、摘要并确认路径未被重定向。
+    pub fn obsolete(
+        &self,
+        local: &str,
+        current: &[File],
+        mut fetch: impl FnMut(&str) -> Result<Vec<u8>>,
+    ) -> Result<Vec<Resource>> {
+        let retained: HashSet<_> = current
+            .iter()
+            .map(|f| f.resource.dest.to_ascii_lowercase())
+            .collect();
+        let mut obsolete = BTreeMap::new();
+        for patch in self
+            .packs
+            .iter()
+            .filter_map(|pack| pack.patch_config.iter().find(|p| p.version == local))
+        {
+            ensure!(
+                patch.index_file.starts_with(&self.prefix)
+                    && relative(&patch.index_file)
+                    && hash(&patch.index_file_md5),
+                "鸣潮更新清单路径无效"
+            );
+            let bytes = fetch(&patch.index_file)?;
+            ensure!(
+                format!("{:x}", md5::compute(&bytes)).eq_ignore_ascii_case(&patch.index_file_md5),
+                "鸣潮更新清单校验失败"
+            );
+            let data: Value = serde_json::from_slice(&bytes)?;
+            let removed: HashSet<_> = data["deleteFiles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            for file in data["groupInfos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|g| g["srcFiles"].as_array().into_iter().flatten())
+            {
+                let Some(dest) = file["dest"].as_str() else {
+                    continue;
+                };
+                if !removed.contains(dest) || retained.contains(&dest.to_ascii_lowercase()) {
+                    continue;
+                }
+                let Some(digest) = file["md5"].as_str().filter(|s| hash(s)) else {
+                    continue;
+                };
+                let Some(size) = file["size"].as_u64() else {
+                    continue;
+                };
+                if relative(dest)
+                    && (dest.starts_with("Client/Content/")
+                        || dest.starts_with(&format!("Client/Saved/Resources/{local}/")))
+                    && (dest.ends_with(".pak") || dest.ends_with(".sig"))
+                {
+                    obsolete.insert(
+                        dest.to_ascii_lowercase(),
+                        Resource {
+                            dest: dest.into(),
+                            md5: digest.into(),
+                            size,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(obsolete.into_values().collect())
+    }
+
     pub fn files(&self, mut fetch: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<Vec<File>> {
         #[derive(Deserialize)]
         struct Index {
             resource: Vec<Resource>,
         }
-        let mut files: HashMap<String, File> = HashMap::new();
+        let mut files: BTreeMap<String, File> = BTreeMap::new();
         for pack in &self.packs {
             let bytes = fetch(&pack.index_file)?;
             ensure!(
@@ -210,6 +295,40 @@ mod tests {
         assert_eq!(v["isPreDownload"], false);
         assert!(version_file(Server::Global, "2.0.0", Some(data)).is_err());
         assert!(installed(&data.replace("10003", "10004")).is_err());
+    }
+    #[test]
+    fn obsolete_excludes_current_unknown_and_unverified_files() {
+        let path = "Client/Content/Paks/old.pak";
+        let current = "Client/Content/Paks/still.pak";
+        let unverified = "Client/Content/Paks/user.pak";
+        let outside = "Client/Saved/SaveGames/user.pak";
+        let digest = "f".repeat(32);
+        let src = [path, current, outside].map(|dest| json!({"dest":dest,"md5":digest,"size":1}));
+        let bytes=json!({"deleteFiles":[path,current,unverified,outside],"groupInfos":[{"srcFiles":src}]}).to_string().into_bytes();
+        let base = "launcher/game/G152/10003/";
+        let pack = json!({"version":"2.0.0","baseUrl":base,"indexFile":format!("{base}indexFile.json"),"indexFileMd5":digest,"size":1,"patchConfig":[{"version":"1.0.0","indexFile":format!("{base}old.json"),"indexFileMd5":format!("{:x}",md5::compute(&bytes))}]});
+        let index = json!({"cdnList":[{"url":"https://pcdownload-aliyun.aki-game.com/"}],"resourcePacks":{"common":pack,"hd":pack},"bundles":{"HD":{"resourcePacks":["common","hd"]}}});
+        let release = release(Server::China, index.to_string().as_bytes(), &["HD"]).unwrap();
+        let keep = File {
+            resource: Resource {
+                dest: current.into(),
+                size: 1,
+                md5: digest.clone(),
+            },
+            remote: String::new(),
+        };
+        let old = release
+            .obsolete("1.0.0", &[keep], |_| Ok(bytes.clone()))
+            .unwrap();
+        assert_eq!(
+            old,
+            vec![Resource {
+                dest: path.into(),
+                size: 1,
+                md5: digest
+            }]
+        );
+        assert!(release.obsolete("1.0.0", &[], |_| Ok(vec![])).is_err());
     }
     #[test]
     fn confines_paths_and_checks_index_before_parsing() {
