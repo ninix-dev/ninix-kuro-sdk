@@ -8,7 +8,7 @@ pub const REGISTRY_HINTS: &[(&str, &str)] = &[(
     "SingleLauncherInstallPath",
 )];
 
-const CLIENT: &str = "Client/Binaries/Win64/Client-Win64-Shipping.exe";
+pub const CLIENT: &str = "Client/Binaries/Win64/Client-Win64-Shipping.exe";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Installation<'a> {

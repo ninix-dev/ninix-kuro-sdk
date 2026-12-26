@@ -1,7 +1,7 @@
 ninix-kuro-sdk 0.1.0
 
 本项目采用 GNU 通用公共许可证第 3 版（GPL-3.0-only），全文见 LICENSE。
-鸣潮的进程、截图目录和国际服启动器安装记录参考 Starward 的 KuroGameMapping 和 KuroDiscoveryProvider。
+鸣潮的进程、截图目录、国际服启动器安装记录、启动器内容与资源分级规则参考 Starward 的 Games/Kuro 和 Launcher/Kuro 实现。
 Copyright (c) 2023 Scighost，MIT 许可全文见 LICENSE-Starward。
 https://github.com/Scighost/Starward/tree/eab451c6bd4a82852c906fd0ff5f0d1aacd846a9/src
 
